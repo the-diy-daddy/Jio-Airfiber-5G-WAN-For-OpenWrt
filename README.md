@@ -98,7 +98,7 @@ Follow **only** the section that matches your router chipset so you flash the ri
 
 #### Step 1B: Qualcomm IPQ Routers (`6J11` / `qualcommbe/ipq95xx`)
 
-1. Download **`sysupgrade.bin`** directly from **[SahilB69/jidu6j11-openwrt (`snapshot-20261206`)](https://github.com/SahilB69/jidu6j11-openwrt/releases)**.
+1. Download **`sysupgrade.bin`** directly from **[SahilB69/jidu6j11-openwrt (`snapshot-202x-xx-xx`)](https://github.com/SahilB69/jidu6j11-openwrt/releases)**.
 2. Flash the downloaded `sysupgrade.bin` onto your Qualcomm router.
 3. **All Required Packages Are Pre-Installed:** This repository's `sysupgrade.bin` already includes the required packages (`464xlat`, `kmod-nat46`, `ip-tiny`, `luci-proto-ipv6`, etc.) pre-installed — you do **not** need OpenWrt Firmware Selector or the MediaTek startup script.
 
@@ -266,7 +266,7 @@ wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN
 
 | Symptom | Cause & Fix |
 | :--- | :--- |
-| **Qualcomm Snapshot missing `kmod-nat46`** | Snapshot kernel modules must match the exact kernel build hash. Flash the pre-built `sysupgrade.bin` from [SahilB69/jidu6j11-openwrt (`snapshot-20261206`)](https://github.com/SahilB69/jidu6j11-openwrt/releases/tag/snapshot-20261206), which has the required packages pre-installed. |
+| **Qualcomm Snapshot missing `kmod-nat46`** | Snapshot kernel modules must match the exact kernel build hash. Flash the pre-built `sysupgrade.bin` from [SahilB69/jidu6j11-openwrt (`snapshot-202x-xx-xx`)](https://github.com/SahilB69/jidu6j11-openwrt/releases), which has the required packages pre-installed. |
 | **Qualcomm Snapshot couldn't install UPnP packages** | Expected if snapshot feeds drifted or the router is offline. The script logs a warning and finishes WAN/464XLAT setup normally; pre-bundle `miniupnpd-nftables luci-app-upnp` in your next snapshot image to activate UPnP. |
 | **VLAN `1015` shows `"up": true` + DNS `2405:200:800::3`, no `2409:` IP** | Pass your paired Jio router's exact WAN MAC via `--mac` (generates `clientid='00030001<mac>'` and `reqaddress='force'`), and power-cycle the Jio ODU for 60 seconds after unplugging the stock router. |
 | **IPv6 works on VLAN `1015`, but `ping -4 1.1.1.1` has 100% loss** | Check `cat /proc/net/nat46/control` and verify `local.v6` ends in `::464/128` inside your `IA_PD` prefix. Trigger a sync manually with `INTERFACE=wan6 ACTION=ifup /etc/hotplug.d/iface/98-clat-iapd`. |
