@@ -6,7 +6,7 @@
 
 ### Author & Maintainer
 - **The DIY Daddy** — [GitHub](https://github.com/the-diy-daddy) · [YouTube (`@the_diy_daddy`)](https://www.youtube.com/@the_diy_daddy)
-  - Project author, live testing on MediaTek Filogic (`mt7986`) hardware across OpenWrt Official 25.12.6 and Snapshot, `mt7986` `odhcp6c` compatibility bundle (`files/`), first-boot `uci-defaults` Wi-Fi automation, and end-to-end verification on live Jio AirFiber 5G links.
+  - Project author, live testing on MediaTek Filogic (`mt7986`) and Qualcomm IPQ (`qualcommbe/ipq95xx`) hardware across OpenWrt Official 25.12.6 and Snapshot, `mt7986` `odhcp6c` compatibility bundle (`files/`), first-boot `uci-defaults` Wi-Fi automation, and end-to-end verification on live Jio AirFiber 5G links.
 
 ### Special Thanks
 - **marufagul** — [github.com/marufagul/jio-airfiber-openwrt-5g-wan](https://github.com/marufagul/jio-airfiber-openwrt-5g-wan)

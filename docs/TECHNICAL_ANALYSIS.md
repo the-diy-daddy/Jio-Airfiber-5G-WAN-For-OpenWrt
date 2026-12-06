@@ -1,12 +1,12 @@
 # Technical Analysis Report: Jio AirFiber 5G WAN for OpenWrt
 
-> **Hardware Verified:** MediaTek Filogic (`mt7986` / `aarch64`) running **Official OpenWrt 25.12.6** and **OpenWrt Snapshot** on both **Untagged SLAAC** and **VLAN `1015` DHCPv6-PD** Jio AirFiber 5G ODUs.
+> **Hardware Verified:** MediaTek Filogic (`mt7986` / `aarch64`) running **Official OpenWrt 25.12.6** & **Snapshot**, and **Qualcomm IPQ** (`qualcommbe/ipq95xx`, `qualcommax/*`, `ipq*`) running **OpenWrt Snapshot**, across both **Untagged SLAAC** and **VLAN `1015` DHCPv6-PD** Jio AirFiber 5G ODUs.
 
 ---
 
 ## 1. Architectural Comparison
 
-| Technical Dimension | Standard Community Baseline | This Toolkit (`v8` Zero-Touch Engine) | Root Cause & Impact |
+| Technical Dimension | Standard Community Baseline | This Toolkit (`v12` MediaTek + Qualcomm + UPnP Engine) | Root Cause & Impact |
 | :--- | :--- | :--- | :--- |
 | **WAN Topology & Discovery** | Hardcoded to VLAN `1015` or untagged only. | Automatic ODU detection (`--auto`) plus explicit `--untagged`, `--vlan 1015`, `--vlan 960`, and `--vlan <ID>`. | Jio ODUs vary by firmware/region (untagged SLAAC `/64` vs VLAN `1015` stateful DHCPv6 `IA_NA`+`IA_PD`). Active probing detects the live `2409:` internet link while ignoring management-only VLANs (`2405:200:.../118`). |
 | **VLAN DHCPv6 (`UnspecFail`)** | Random UUID DUID (`0004...`) + `reqaddress='try'`. | Deterministic MAC-based DUID-LL (`00030001<mac>`) + `reqaddress='force'` + clean `802.1Q` `mtu='1500'` (no `promisc`). | Prevents Jio BNG `status-code UnspecFail` rejections and stops `odhcp6c` from silently falling back to stateless `inf-req` (DNS-only) with zero IPv6 addresses. |
@@ -15,6 +15,7 @@
 | **464XLAT Split-MTU Engine** | Default `464-clat` MTU (`1280`) or raised single MTU (`1380` / `1460`). | **Split MTU:** `1280` device MTU + `1260` IPv4 route MTU + `1220` `advmss` + `fw4` forward-chain `1220` TCP MSS clamp. | Eliminates silent Jio NAT64 TCP stalls and `kmod-nat46` return-path drops. Cut 10 MB IPv4 downloads from **19s → 3s** with **0 dropped packets**. |
 | **LAN IPv6 (`odhcpd`)** | Fixed relay or ULA-only server mode regardless of ODU type. | Automatic `--ipv6-mode auto`: native `server` mode (`lan.ip6assign='64'`) for VLAN `IA_PD` ODUs, `relay` (`wan6` master → `lan`) for untagged SLAAC ODUs. | Hands global `2409:...` IPv6 addresses to LAN devices on both ODU types without unnecessary relay overhead on `IA_PD` links. |
 | **Flow Offloading & Firewall** | Often leaves offloading enabled or lacks `Allow-464XLAT`. | Disables `flow_offloading` / `flow_offloading_hw`, enables `packet_steering='1'`, adds `Allow-464XLAT` IPv6 rule. | Offloading bypasses `clat_mss_clamp` and breaks `kmod-nat46` flows; `packet_steering` safely distributes load across `mt7986` cores. |
+| **UPnP IGD & PCP/NAT-PMP (`fw4`)** | Disabled or bound to IPv4-less `wan` (rejects RFC 7335 `192.0.0.1`). | Installs & activates `miniupnpd-nftables` + `luci-app-upnp` on MediaTek (best-effort install on Qualcomm without aborting), bound to `external_iface='clat'`, `external_iface6='wan6'`, `ext_allow_private_ipv4='1'`. | Enables native `fw4` UPnP IGDv2 IPv6 pinholes on Jio's public `2409:` link and NAT-PMP/UPnP over `464-clat` without rejecting `192.0.0.1`. |
 | **Official 25.12.6 `odhcp6c` & Packages** | Manual package installs & tarball downloads to `/tmp`. | Direct one-liner (`wget -4 -qO- ... \| sh`), auto `apk`/`opkg` installs, atomic `0755` `odhcp6c` install with backup/rollback, detached `netifd` restart. | Eliminates `ETXTBSY`, LuCI `Unsupported protocol type`, and mid-run SSH disconnects on fresh flashes. |
 
 ---
@@ -65,6 +66,17 @@ When `network.clat.ip6addr` is left unset, `464xlat` synthesizes a random addres
 - Reads the active `IA_PD` prefix via `ifstatus wan6 | jsonfilter -e '@["ipv6-prefix"][0].address'`.
 - Automatically pins `network.clat.ip6addr` to `<IA_PD_PREFIX>464` (e.g. `2409:4090:20c4:fc06::464`) and bounces `clat` only when the prefix changes or `/proc/net/nat46/control` is out of sync.
 - On untagged SLAAC-only ODUs (no `ipv6-prefix`), automatically clears any stale `clat.ip6addr` and exits cleanly.
+
+---
+
+### G. Qualcomm Snapshot Support & `odhcp6c` Target Isolation
+Qualcomm `qualcommbe/ipq95xx` (e.g. Jio `6J11` routers) and `qualcommax/ipq807x` / `ipq60xx` boards report `uname -m = aarch64` — the exact same CPU architecture string as MediaTek `mt7986`. Relying on `uname -m` alone would risk transferring the MediaTek Official 25.12.x `odhcp6c`, `dhcpv6.sh`, and `dhcpv6.script` bundle onto Qualcomm hardware.
+
+**Implemented Safeguards (`jio-airfiber-5g-wan.sh` & `apply-mt7986-odhcp6c.sh`):**
+1. **Multi-source hardware fingerprinting:** Reads `DISTRIB_TARGET` (`/etc/openwrt_release`), `/tmp/sysinfo/board_name`, and `/proc/device-tree/compatible`.
+2. **Hard Qualcomm exclusion:** Any device matching `*qualcomm*`, `*qcom*`, `*qca*`, `*ipq*`, `*ath79*`, or `*ar71xx*` sets `IS_QUALCOMM=1` and **unconditionally skips** downloading or installing `odhcp6c`, `dhcpv6.sh`, and `dhcpv6.script` (even if `--odhcp6c-fix` is passed or Qualcomm later transitions from Snapshot to an Official release).
+3. **Strict MediaTek Filogic matching:** Auto-patching `odhcp6c` triggers **only** when `IS_OFFICIAL_25_12=1`, `IS_QUALCOMM=0`, `ARCH=aarch64`, and the hardware fingerprint matches `mediatek/filogic` / `filogic` / `mt7986`.
+4. **Snapshot package verification:** Checks both `apk`/`opkg` metadata and live binaries/modules (`/usr/sbin/464xlatcfg`, `/sys/module/nat46`, `/proc/net/nat46/control`) so pre-bundled Qualcomm Snapshot images run cleanly without attempting mismatched snapshot `kmod-nat46` downloads.
 
 ---
 

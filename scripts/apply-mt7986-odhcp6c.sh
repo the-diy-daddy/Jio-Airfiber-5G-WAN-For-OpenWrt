@@ -7,11 +7,10 @@
 # Official OpenWrt 25.12.x (aarch64). Use this standalone script only if you
 # want to apply the odhcp6c patch by itself or roll back to stock files.
 #
-# Usage:
-#   /tmp/jio-airfiber-5g-wan/scripts/apply-mt7986-odhcp6c.sh
-#   /tmp/jio-airfiber-5g-wan/scripts/apply-mt7986-odhcp6c.sh --force
-#   /tmp/jio-airfiber-5g-wan/scripts/apply-mt7986-odhcp6c.sh --no-restart
-#   /tmp/jio-airfiber-5g-wan/scripts/apply-mt7986-odhcp6c.sh --rollback
+# Usage (direct one-liner — no /tmp download required):
+#   wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/apply-mt7986-odhcp6c.sh | sh
+#   wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/apply-mt7986-odhcp6c.sh | sh -s -- --rollback
+#   wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/apply-mt7986-odhcp6c.sh | sh -s -- --no-restart
 # ==============================================================================
 
 set -eu
@@ -39,7 +38,16 @@ err()  { printf '[ERROR]       %s\n' "$1" >&2; rm -rf "$TMP_DIR"; exit 1; }
 fetch_url() {
     local dst="$1"
     local url="$2"
-    wget -4 -q -T 20 -O "$dst" "$url" 2>/dev/null || wget -q -T 20 -O "$dst" "$url" 2>/dev/null
+    rm -f "$dst"
+    if wget -4 -q -T 20 -O "$dst" "$url" 2>/dev/null && [ -s "$dst" ]; then
+        return 0
+    fi
+    rm -f "$dst"
+    if wget -q -T 20 -O "$dst" "$url" 2>/dev/null && [ -s "$dst" ]; then
+        return 0
+    fi
+    rm -f "$dst"
+    return 1
 }
 
 atomic_install() {
@@ -105,23 +113,58 @@ if [ "$DO_ROLLBACK" -eq 1 ]; then
 fi
 
 ARCH="$(uname -m)"
-if [ "$ARCH" != "aarch64" ]; then
-    err "This bundle is built for aarch64 (MediaTek Filogic mt7986); detected: $ARCH"
-fi
-
 OPENWRT_REV="unknown"
 OPENWRT_DESC=""
+OPENWRT_TARGET="unknown"
 if [ -f /etc/openwrt_release ]; then
     # shellcheck disable=SC1091
     . /etc/openwrt_release
     OPENWRT_REV="${DISTRIB_RELEASE:-unknown}"
     OPENWRT_DESC="${DISTRIB_DESCRIPTION:-}"
+    OPENWRT_TARGET="${DISTRIB_TARGET:-unknown}"
 fi
+
+BOARD_NAME=""
+if [ -r /tmp/sysinfo/board_name ]; then
+    BOARD_NAME="$(cat /tmp/sysinfo/board_name 2>/dev/null || true)"
+fi
+DT_COMPAT=""
+if [ -r /proc/device-tree/compatible ]; then
+    DT_COMPAT="$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || true)"
+fi
+HW_FINGERPRINT="$(printf '%s %s %s' "$OPENWRT_TARGET" "$BOARD_NAME" "$DT_COMPAT" | tr 'A-Z' 'a-z')"
+
+case "$HW_FINGERPRINT" in
+    *qualcomm*|*qcom*|*qca*|*ipq*|*ath79*|*ar71xx*)
+        log "Qualcomm router detected ($OPENWRT_TARGET${BOARD_NAME:+ / $BOARD_NAME}) — refusing to transfer mt7986 odhcp6c, dhcpv6.sh, and dhcpv6.script."
+        exit 0
+        ;;
+esac
+
+if [ "$ARCH" != "aarch64" ]; then
+    err "This bundle is built for aarch64 (MediaTek Filogic mt7986); detected: $ARCH"
+fi
+
+case "$HW_FINGERPRINT" in
+    *mediatek/filogic*|*filogic*|*mt7986*) ;;
+    *)
+        if [ "$FORCE_FIX" != "1" ]; then
+            err "Non-Filogic target detected ($OPENWRT_TARGET). This odhcp6c bundle is built for MediaTek Filogic (mt7986); pass --force to override."
+        fi
+        ;;
+esac
 
 case "$OPENWRT_REV $OPENWRT_DESC" in
     *[Ss][Nn][Aa][Pp][Ss][Hh][Oo][Tt]*)
         if [ "$FORCE_FIX" != "1" ]; then
             log "Snapshot firmware detected ($OPENWRT_REV) — no odhcp6c patch needed. Use --force to override."
+            exit 0
+        fi
+        ;;
+    25.12.*) ;;
+    *)
+        if [ "$FORCE_FIX" != "1" ]; then
+            log "OpenWrt release '$OPENWRT_REV' is not 25.12.x — skipping odhcp6c patch (use --force to override)."
             exit 0
         fi
         ;;
@@ -131,7 +174,7 @@ mkdir -p "$TMP_DIR"
 
 LOCAL_FOUND=""
 if [ -n "$SCRIPT_DIR" ]; then
-for candidate in "$SCRIPT_DIR/../files/odhcp6c" "$SCRIPT_DIR/../files"; do
+for candidate in "$SCRIPT_DIR/../files" "$SCRIPT_DIR/../files/odhcp6c"; do
     if [ -f "$candidate/odhcp6c" ] && [ -f "$candidate/dhcpv6.sh" ] && [ -f "$candidate/dhcpv6.script" ]; then
         LOCAL_FOUND="$candidate"
         break
@@ -146,13 +189,13 @@ if [ -n "$LOCAL_FOUND" ]; then
     cp -f "$LOCAL_FOUND/dhcpv6.script" "$TMP_DIR/dhcpv6.script"
 else
     log "Downloading mt7986 odhcp6c bundle from $REPO_RAW_BASE..."
-    if ! (fetch_url "$TMP_DIR/dhcpv6.sh" "$REPO_RAW_BASE/files/odhcp6c/dhcpv6.sh" && \
-          fetch_url "$TMP_DIR/dhcpv6.script" "$REPO_RAW_BASE/files/odhcp6c/dhcpv6.script" && \
-          fetch_url "$TMP_DIR/odhcp6c" "$REPO_RAW_BASE/files/odhcp6c/odhcp6c"); then
-        log "Retrying fallback path $REPO_RAW_BASE/files/..."
-        fetch_url "$TMP_DIR/dhcpv6.sh" "$REPO_RAW_BASE/files/dhcpv6.sh" || err "Failed to download dhcpv6.sh"
-        fetch_url "$TMP_DIR/dhcpv6.script" "$REPO_RAW_BASE/files/dhcpv6.script" || err "Failed to download dhcpv6.script"
-        fetch_url "$TMP_DIR/odhcp6c" "$REPO_RAW_BASE/files/odhcp6c" || err "Failed to download odhcp6c"
+    if ! (fetch_url "$TMP_DIR/dhcpv6.sh" "$REPO_RAW_BASE/files/dhcpv6.sh" && \
+          fetch_url "$TMP_DIR/dhcpv6.script" "$REPO_RAW_BASE/files/dhcpv6.script" && \
+          fetch_url "$TMP_DIR/odhcp6c" "$REPO_RAW_BASE/files/odhcp6c"); then
+        log "Retrying fallback path $REPO_RAW_BASE/files/odhcp6c/..."
+        fetch_url "$TMP_DIR/dhcpv6.sh" "$REPO_RAW_BASE/files/odhcp6c/dhcpv6.sh" || err "Failed to download dhcpv6.sh"
+        fetch_url "$TMP_DIR/dhcpv6.script" "$REPO_RAW_BASE/files/odhcp6c/dhcpv6.script" || err "Failed to download dhcpv6.script"
+        fetch_url "$TMP_DIR/odhcp6c" "$REPO_RAW_BASE/files/odhcp6c/odhcp6c" || err "Failed to download odhcp6c"
     fi
 fi
 

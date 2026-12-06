@@ -22,7 +22,7 @@ find_led() {
     return 1
 }
 
-LED_OK="$(find_led 'green:wan' 'blue:wan' 'green:internet' 'blue:status' 'green:status' || true)"
+LED_OK="$(find_led 'green:wan' 'blue:wan' 'green:internet' 'blue:internet' 'blue:status' 'green:status' 'white:status' || true)"
 LED_ERR="$(find_led 'red:wan' 'amber:wan' 'red:internet' 'red:status' 'amber:status' || true)"
 
 set_led_solid() {

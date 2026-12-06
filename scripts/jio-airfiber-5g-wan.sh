@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# Jio Airfiber 5G WAN For OpenWrt (Official 25.12.x & Snapshot)
+# Jio Airfiber 5G WAN For OpenWrt (MediaTek Filogic & Qualcomm IPQ — Official & Snapshot)
 # Author: The DIY Daddy (https://github.com/the-diy-daddy)
 #
 # Direct zero-touch one-liner (no /tmp extraction required):
@@ -9,9 +9,13 @@
 # Fully automatic end-to-end checklist:
 # - Runs directly via `wget -4 -qO- ... | sh -s -- ...` OR from a local clone.
 # - Automatically installs missing packages via apk/opkg (464xlat, kmod-nat46,
-#   ip-tiny, luci-proto-ipv6, plus tcpdump-mini when --auto VLAN detection runs).
-# - Automatically patches Official 25.12.x mt7986 (aarch64) odhcp6c atomically
-#   (0755, backup in /root/odhcp6c-25.12.6-backup, rollback supported).
+#   ip-tiny, luci-proto-ipv6, miniupnpd-nftables, luci-app-upnp, plus
+#   tcpdump-mini when --auto VLAN detection runs).
+# - Automatically patches Official 25.12.x MediaTek Filogic (mt7986) odhcp6c
+#   atomically (0755, backup in /root/odhcp6c-25.12.6-backup, rollback supported).
+# - Automatically detects Qualcomm routers (qualcommbe/ipq95xx, qualcommax/*,
+#   ipq*, qcom, ath79) and strictly skips transferring mt7986 odhcp6c,
+#   dhcpv6.sh, and dhcpv6.script so native Qualcomm/Snapshot odhcp6c stays intact.
 # - Automatically detects untagged SLAAC vs 802.1Q VLAN (1015, custom VLANs)
 #   while filtering out Jio management-only VLANs (e.g. VLAN 960 2405:200:.../118).
 # - VLAN ODUs (stateful DHCPv6 IA_NA + IA_PD): configures clean 802.1Q wan.<ID>
@@ -21,6 +25,9 @@
 #   dynamically tracks Jio's live IA_PD /64 prefix across reboots & rotations.
 # - Untagged ODUs (SLAAC-only /64): configures wan_dev (promisc='1') and odhcpd
 #   IPv6 relay (wan6 master -> lan) so LAN devices receive global 2409:: IPs.
+# - UPnP IGD & PCP/NAT-PMP: installs & activates miniupnpd-nftables +
+#   luci-app-upnp on MediaTek (bound to clat + wan6 with ext_allow_private_ipv4);
+#   tries to install on Qualcomm if missing and proceeds gracefully if unavailable.
 # - Both modes: installs 1280/1260/1220 split-MTU hotplug (99-clat-mtu), fw4
 #   MSS clamping (99-clat-mss.nft), Allow-464XLAT firewall rule, disables
 #   flow_offloading, enables packet_steering, sets Google + Cloudflare IPv4/IPv6
@@ -46,6 +53,7 @@ LOG_FILE="/tmp/jio-5g-setup.log"
 RESTART_LOG="/tmp/jio-network-restart.log"
 
 # --- Configurable Defaults (override via CLI flags, env vars, or prompts) ---
+WAN_PHYS_DEV="${WAN_PHYS_DEV:-}"           # auto-detected (default: "wan", or eth1/wan0 via --wan-dev)
 WAN_MODE="${WAN_MODE:-}"                   # "auto" (default), "untagged", or "vlan"
 WAN_VLAN_ID="${WAN_VLAN_ID:-}"             # e.g., "1015", "960", or any 1..4094
 WAN_MAC="${WAN_MAC:-}"                     # e.g., "AC:10:07:27:C0:D2"
@@ -53,6 +61,7 @@ WAN_CLIENTID="${WAN_CLIENTID:-}"           # optional custom DHCPv6 DUID hex
 NAT64_PREFIX="${NAT64_PREFIX:-64:ff9b::/96}"
 IPV6_MODE="${IPV6_MODE:-auto}"             # "auto" (relay for untagged, server for VLAN IA_PD), "relay", or "server"
 ENABLE_WAN_LED="${ENABLE_WAN_LED:-}"       # "1" or "0"
+ENABLE_UPNP="${ENABLE_UPNP:-1}"            # "1" (install & activate miniupnpd-nftables + luci-app-upnp) or "0"
 APPLY_ODHCP6C_FIX="${APPLY_ODHCP6C_FIX:-}" # "auto" (default), "1", or "0"
 AUTO_PKG_INSTALL="${AUTO_PKG_INSTALL:-1}"  # "1" (auto apk/opkg add) or "0"
 NO_RESTART="${NO_RESTART:-0}"
@@ -71,15 +80,19 @@ log()  { printf '[JIO-5G] %s\n' "$1" | tee -a "$LOG_FILE"; }
 warn() { printf '[WARN]   %s\n' "$1" | tee -a "$LOG_FILE"; }
 err()  { printf '[ERROR]  %s\n' "$1" | tee -a "$LOG_FILE" >&2; exit 1; }
 
+has_tty() {
+    (: </dev/tty) 2>/dev/null
+}
+
 can_prompt() {
-    [ "$NON_INTERACTIVE" -eq 0 ] && { [ -t 0 ] || [ -r /dev/tty ]; }
+    [ "$NON_INTERACTIVE" -eq 0 ] && { [ -t 0 ] || has_tty; }
 }
 
 read_prompt() {
     local varname="$1"
     if [ -t 0 ]; then
         read -r "$varname" || eval "$varname=''"
-    elif [ -r /dev/tty ]; then
+    elif has_tty; then
         read -r "$varname" </dev/tty || eval "$varname=''"
     else
         eval "$varname=''"
@@ -89,7 +102,16 @@ read_prompt() {
 fetch_url() {
     local dst="$1"
     local url="$2"
-    wget -4 -q -T 20 -O "$dst" "$url" 2>/dev/null || wget -q -T 20 -O "$dst" "$url" 2>/dev/null
+    rm -f "$dst"
+    if wget -4 -q -T 20 -O "$dst" "$url" 2>/dev/null && [ -s "$dst" ]; then
+        return 0
+    fi
+    rm -f "$dst"
+    if wget -q -T 20 -O "$dst" "$url" 2>/dev/null && [ -s "$dst" ]; then
+        return 0
+    fi
+    rm -f "$dst"
+    return 1
 }
 
 atomic_install() {
@@ -106,8 +128,28 @@ pkg_installed() {
     local pkg="$1"
     if command -v apk >/dev/null 2>&1; then
         apk info -e "$pkg" >/dev/null 2>&1
-    else
+    elif command -v opkg >/dev/null 2>&1; then
         opkg status "$pkg" 2>/dev/null | grep -q "Status: install"
+    else
+        return 1
+    fi
+}
+
+resolve_wan_phys_dev() {
+    if [ -n "$WAN_PHYS_DEV" ]; then
+        return 0
+    fi
+    if [ -d /sys/class/net/wan ]; then
+        WAN_PHYS_DEV="wan"
+        return 0
+    fi
+    local udev=""
+    udev="$(uci -q get network.wan.device || uci -q get network.wan6.device || true)"
+    udev="${udev%%.*}"
+    if [ -n "$udev" ] && [ -d "/sys/class/net/$udev" ]; then
+        WAN_PHYS_DEV="$udev"
+    else
+        WAN_PHYS_DEV="wan"
     fi
 }
 
@@ -171,7 +213,7 @@ probe_vlan_id() {
     local vid="$1"
     local probe_mac="$2"
     local probe_duid="$3"
-    local dev="wan.${vid}"
+    local dev="${WAN_PHYS_DEV}.${vid}"
     local created=0
     local cap="/tmp/jio-probe-v${vid}-$$.log"
     local ping_out="/tmp/jio-ping-v${vid}-$$.log"
@@ -185,14 +227,19 @@ probe_vlan_id() {
         return 0
     fi
     if ! ip link show dev "$dev" >/dev/null 2>&1; then
-        if ! ip link add link wan name "$dev" type vlan id "$vid" 2>/dev/null; then
+        if ! ip link add link "$WAN_PHYS_DEV" name "$dev" type vlan id "$vid" 2>/dev/null; then
             echo 0
             return 0
         fi
         created=1
     fi
     if [ -n "$probe_mac" ]; then
-        ip link set dev "$dev" address "$probe_mac" 2>/dev/null || true
+        local cur_mac
+        cur_mac="$(cat "/sys/class/net/$dev/address" 2>/dev/null | tr 'A-F' 'a-f' || true)"
+        if [ "$cur_mac" != "$(printf '%s' "$probe_mac" | tr 'A-F' 'a-f')" ]; then
+            ip link set dev "$dev" down 2>/dev/null || true
+            ip link set dev "$dev" address "$probe_mac" 2>/dev/null || true
+        fi
     fi
     ip link set dev "$dev" mtu 1500 up 2>/dev/null || true
     sleep 2
@@ -200,7 +247,7 @@ probe_vlan_id() {
     own_ll="$(ip -6 addr show dev "$dev" scope link 2>/dev/null | awk '/inet6 fe80/{sub(/\/.*/,"",$2); print tolower($2); exit}' || true)"
 
     if command -v tcpdump >/dev/null 2>&1; then
-        tcpdump -i wan -e -nn -vv -l "vlan ${vid} and (icmp6 or port 546 or port 547)" >"$cap" 2>/dev/null &
+        tcpdump -i "$WAN_PHYS_DEV" -e -nn -vv -l "vlan ${vid} and (icmp6 or port 546 or port 547)" >"$cap" 2>/dev/null &
         tpid=$!
         sleep 1
     fi
@@ -273,34 +320,34 @@ probe_untagged_wan() {
     local opid=""
     local score=0
 
-    if ip -6 addr show dev wan 2>/dev/null | grep -qi '2409:'; then
+    if ip -6 addr show dev "$WAN_PHYS_DEV" 2>/dev/null | grep -qi '2409:'; then
         echo 3
         return 0
     fi
 
     if [ -n "$probe_mac" ]; then
         local cur_mac
-        cur_mac="$(cat /sys/class/net/wan/address 2>/dev/null | tr 'A-F' 'a-f' || true)"
+        cur_mac="$(cat "/sys/class/net/$WAN_PHYS_DEV/address" 2>/dev/null | tr 'A-F' 'a-f' || true)"
         if [ "$cur_mac" != "$(printf '%s' "$probe_mac" | tr 'A-F' 'a-f')" ]; then
-            ip link set dev wan down 2>/dev/null || true
-            ip link set dev wan address "$probe_mac" 2>/dev/null || true
-            ip link set dev wan promisc on up 2>/dev/null || true
+            ip link set dev "$WAN_PHYS_DEV" down 2>/dev/null || true
+            ip link set dev "$WAN_PHYS_DEV" address "$probe_mac" 2>/dev/null || true
+            ip link set dev "$WAN_PHYS_DEV" promisc on up 2>/dev/null || true
             sleep 3
         fi
     fi
 
-    own_ll="$(ip -6 addr show dev wan scope link 2>/dev/null | awk '/inet6 fe80/{sub(/\/.*/,"",$2); print tolower($2); exit}' || true)"
+    own_ll="$(ip -6 addr show dev "$WAN_PHYS_DEV" scope link 2>/dev/null | awk '/inet6 fe80/{sub(/\/.*/,"",$2); print tolower($2); exit}' || true)"
 
     if command -v tcpdump >/dev/null 2>&1; then
-        tcpdump -i wan -e -nn -vv -l 'not vlan and (icmp6 or port 546 or port 547)' >"$cap" 2>/dev/null &
+        tcpdump -i "$WAN_PHYS_DEV" -e -nn -vv -l 'not vlan and (icmp6 or port 546 or port 547)' >"$cap" 2>/dev/null &
         tpid=$!
         sleep 1
     fi
 
-    ping -6 -I wan -c 2 -W 2 ff02::2 >"$ping_out" 2>&1 || true
+    ping -6 -I "$WAN_PHYS_DEV" -c 2 -W 2 ff02::2 >"$ping_out" 2>&1 || true
 
     if command -v odhcp6c >/dev/null 2>&1; then
-        odhcp6c -s /bin/true -Ntry -P0 -t12 wan >/dev/null 2>&1 &
+        odhcp6c -s /bin/true -Ntry -P0 -t12 "$WAN_PHYS_DEV" >/dev/null 2>&1 &
         opid=$!
         local w=0
         while [ "$w" -lt 12 ]; do
@@ -342,14 +389,14 @@ probe_untagged_wan() {
 }
 
 detect_jio_wan_mode() {
-    log "Running automatic Jio ODU WAN / VLAN detection on 'wan'..."
+    log "Running automatic Jio ODU WAN / VLAN detection on '$WAN_PHYS_DEV'..."
 
-    ip link set dev wan promisc on up 2>/dev/null || true
+    ip link set dev "$WAN_PHYS_DEV" promisc on up 2>/dev/null || true
     sleep 2
     local carrier
-    carrier="$(cat /sys/class/net/wan/carrier 2>/dev/null || echo 0)"
+    carrier="$(cat "/sys/class/net/$WAN_PHYS_DEV/carrier" 2>/dev/null || echo 0)"
     if [ "$carrier" != "1" ]; then
-        warn "No Ethernet link detected on 'wan' port (ODU not plugged in yet)."
+        warn "No Ethernet link detected on '$WAN_PHYS_DEV' port (ODU not plugged in yet)."
         warn "Defaulting to 'untagged'. Plug in the Jio ODU and re-run with --auto, or specify --vlan 1015 / --untagged."
         WAN_MODE="untagged"
         WAN_VLAN_ID=""
@@ -361,25 +408,25 @@ detect_jio_wan_mode() {
     fi
 
     local probe_mac="$WAN_MAC"
-    if [ -z "$probe_mac" ] && [ -r /sys/class/net/wan/address ]; then
-        probe_mac="$(cat /sys/class/net/wan/address)"
+    if [ -z "$probe_mac" ] && [ -r "/sys/class/net/$WAN_PHYS_DEV/address" ]; then
+        probe_mac="$(cat "/sys/class/net/$WAN_PHYS_DEV/address")"
     fi
     local probe_duid="$WAN_CLIENTID"
     if [ -z "$probe_duid" ] && [ -n "$probe_mac" ]; then
         probe_duid="$(mac_to_duid_ll "$probe_mac")"
     fi
 
-    # Passively discover any 802.1Q VLAN IDs announced by the ODU (10 seconds)
+    # Passively discover any 802.1Q VLAN IDs (1..4094, ignoring 802.1p vlan 0) announced by the ODU (10s)
     local discovered_vlans=""
     if command -v tcpdump >/dev/null 2>&1; then
         local sniff_file="/tmp/jio-vlan-sniff-$$.log"
-        log "Listening for 802.1Q VLAN tags on 'wan' (10s)..."
-        tcpdump -i wan -e -nn -l vlan >"$sniff_file" 2>/dev/null &
+        log "Listening for 802.1Q VLAN tags on '$WAN_PHYS_DEV' (10s)..."
+        tcpdump -i "$WAN_PHYS_DEV" -e -nn -l vlan >"$sniff_file" 2>/dev/null &
         local spid=$!
         sleep 10
         kill "$spid" 2>/dev/null || true
         wait "$spid" 2>/dev/null || true
-        discovered_vlans="$(grep -o 'vlan [0-9][0-9]*' "$sniff_file" 2>/dev/null | awk '{print $2}' | sort -nu | tr '\n' ' ' || true)"
+        discovered_vlans="$(grep -o 'vlan [0-9][0-9]*' "$sniff_file" 2>/dev/null | awk '$2 >= 1 && $2 <= 4094 {print $2}' | sort -nu | tr '\n' ' ' || true)"
         rm -f "$sniff_file"
     fi
 
@@ -394,7 +441,7 @@ detect_jio_wan_mode() {
     local untagged_score=0
     untagged_score="$(probe_untagged_wan "$probe_mac" || echo 0)"
     untagged_score="${untagged_score:-0}"
-    log "  Probe untagged wan -> score=$untagged_score"
+    log "  Probe untagged $WAN_PHYS_DEV -> score=$untagged_score"
 
     local best_vlan=""
     local best_vlan_score=0
@@ -402,7 +449,7 @@ detect_jio_wan_mode() {
     for vid in $candidates; do
         vscore="$(probe_vlan_id "$vid" "$probe_mac" "$probe_duid" || echo 0)"
         vscore="${vscore:-0}"
-        log "  Probe VLAN $vid (wan.$vid) -> score=$vscore"
+        log "  Probe VLAN $vid (${WAN_PHYS_DEV}.${vid}) -> score=$vscore"
         if [ "$vscore" -gt "$best_vlan_score" ]; then
             best_vlan_score="$vscore"
             best_vlan="$vid"
@@ -418,7 +465,7 @@ detect_jio_wan_mode() {
     elif [ "$untagged_score" -ge 3 ]; then
         WAN_MODE="untagged"
         WAN_VLAN_ID=""
-        log "Auto-detected Jio 5G Internet on untagged 'wan' (confirmed 2409: prefix)!"
+        log "Auto-detected Jio 5G Internet on untagged '$WAN_PHYS_DEV' (confirmed 2409: prefix)!"
     elif [ "$best_vlan_score" -ge 2 ] && [ "$untagged_score" -lt 2 ]; then
         WAN_MODE="vlan"
         WAN_VLAN_ID="$best_vlan"
@@ -426,12 +473,17 @@ detect_jio_wan_mode() {
     elif [ "$untagged_score" -ge 2 ]; then
         WAN_MODE="untagged"
         WAN_VLAN_ID=""
-        log "Auto-detected Jio 5G WAN on untagged 'wan' (active IPv6 router response)."
+        log "Auto-detected Jio 5G WAN on untagged '$WAN_PHYS_DEV' (active IPv6 router response)."
     else
         warn "Could not confirm an active 2409: prefix on untagged or VLANs (ODU may still be booting or MAC-locked)."
         warn "Defaulting to 'untagged'. You can override anytime with --vlan 1015, --vlan 960, or --untagged."
         WAN_MODE="untagged"
         WAN_VLAN_ID=""
+    fi
+
+    # Clear temporary promiscuous mode on physical WAN when VLAN mode is selected
+    if [ "$WAN_MODE" = "vlan" ]; then
+        ip link set dev "$WAN_PHYS_DEV" promisc off 2>/dev/null || true
     fi
 }
 
@@ -448,6 +500,7 @@ WAN Mode Options:
   --mode <mode>            "auto", "untagged", "vlan1015", or "vlan960"
 
 Network & DNS Options:
+  --wan-dev <DEV>          Physical WAN device name (default: auto-detected 'wan')
   --mac <MAC>              WAN MAC address to clone (e.g. "AC:10:07:27:C0:D2")
   --clientid <HEX>         Custom DHCPv6 Client-ID / DUID hex (default in VLAN mode: 00030001<mac>)
   --nat64-prefix <PREFIX>  NAT64 IPv6 prefix (default: 64:ff9b::/96)
@@ -456,7 +509,9 @@ Network & DNS Options:
 
 System & Execution Options:
   --led / --no-led         Install (default) or skip WAN status LED daemon
-  --odhcp6c-fix            Force applying mt7986 (aarch64) odhcp6c bundle
+  --upnp / --no-upnp       Install & activate (default) or skip UPnP (miniupnpd-nftables + luci-app-upnp)
+  --odhcp6c-fix            Force applying mt7986 (MediaTek Filogic) odhcp6c bundle
+                           (always skipped automatically on Qualcomm routers)
   --no-odhcp6c-fix         Skip applying odhcp6c bundle
   --no-pkg-install         Skip automatic apk/opkg package installation
   --no-restart             Do not trigger network restart (apply via reboot later)
@@ -469,6 +524,15 @@ EOF
 # --- Parse CLI Arguments ---
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --wan-dev)
+            [ "$#" -ge 2 ] || err "Option --wan-dev requires a device name (e.g. wan, eth1)."
+            WAN_PHYS_DEV="$2"
+            shift 2
+            ;;
+        --wan-dev=*)
+            WAN_PHYS_DEV="${1#*=}"
+            shift
+            ;;
         --mac|-m)
             [ "$#" -ge 2 ] || err "Option $1 requires a MAC address."
             WAN_MAC="$2"
@@ -569,6 +633,14 @@ while [ "$#" -gt 0 ]; do
             ENABLE_WAN_LED="0"
             shift
             ;;
+        --upnp)
+            ENABLE_UPNP="1"
+            shift
+            ;;
+        --no-upnp)
+            ENABLE_UPNP="0"
+            shift
+            ;;
         --odhcp6c-fix)
             APPLY_ODHCP6C_FIX="1"
             shift
@@ -603,17 +675,51 @@ if [ "$(id -u)" -ne 0 ]; then
     err "Run this script as root."
 fi
 
+resolve_wan_phys_dev
+
 ARCH="$(uname -m)"
 OPENWRT_REV="unknown"
 OPENWRT_DESC=""
+OPENWRT_TARGET="unknown"
+OPENWRT_ARCH="$ARCH"
 if [ -f /etc/openwrt_release ]; then
     # shellcheck disable=SC1091
     . /etc/openwrt_release
     OPENWRT_REV="${DISTRIB_RELEASE:-unknown}"
     OPENWRT_DESC="${DISTRIB_DESCRIPTION:-}"
+    OPENWRT_TARGET="${DISTRIB_TARGET:-unknown}"
+    OPENWRT_ARCH="${DISTRIB_ARCH:-$ARCH}"
+fi
+
+BOARD_NAME=""
+if [ -r /tmp/sysinfo/board_name ]; then
+    BOARD_NAME="$(cat /tmp/sysinfo/board_name 2>/dev/null || true)"
+fi
+DT_COMPAT=""
+if [ -r /proc/device-tree/compatible ]; then
+    DT_COMPAT="$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || true)"
+fi
+
+HW_FINGERPRINT="$(printf '%s %s %s' "$OPENWRT_TARGET" "$BOARD_NAME" "$DT_COMPAT" | tr 'A-Z' 'a-z')"
+
+IS_QUALCOMM=0
+case "$HW_FINGERPRINT" in
+    *qualcomm*|*qcom*|*qca*|*ipq*|*ath79*|*ar71xx*)
+        IS_QUALCOMM=1
+        ;;
+esac
+
+IS_MT7986=0
+if [ "$IS_QUALCOMM" -eq 0 ] && [ "$ARCH" = "aarch64" ]; then
+    case "$HW_FINGERPRINT" in
+        *mediatek/filogic*|*filogic*|*mt7986*)
+            IS_MT7986=1
+            ;;
+    esac
 fi
 
 IS_OFFICIAL=0
+IS_OFFICIAL_25_12=0
 case "$OPENWRT_REV $OPENWRT_DESC" in
     *[Ss][Nn][Aa][Pp][Ss][Hh][Oo][Tt]*)
         IS_OFFICIAL=0
@@ -621,29 +727,98 @@ case "$OPENWRT_REV $OPENWRT_DESC" in
     *)
         if [ "$OPENWRT_REV" != "unknown" ] && [ -n "$OPENWRT_REV" ]; then
             IS_OFFICIAL=1
+            case "$OPENWRT_REV" in
+                25.12.*) IS_OFFICIAL_25_12=1 ;;
+            esac
         fi
         ;;
 esac
 
+PLATFORM_LABEL="Generic"
+if [ "$IS_QUALCOMM" -eq 1 ]; then
+    PLATFORM_LABEL="Qualcomm"
+elif [ "$IS_MT7986" -eq 1 ]; then
+    PLATFORM_LABEL="MediaTek Filogic (mt7986)"
+fi
+
 if [ "$IS_OFFICIAL" -eq 1 ]; then
-    log "Detected Official OpenWrt Release: $OPENWRT_REV ($ARCH)"
+    log "Detected Official OpenWrt Release: $OPENWRT_REV | Target: $OPENWRT_TARGET | Platform: $PLATFORM_LABEL ($OPENWRT_ARCH) | WAN dev: $WAN_PHYS_DEV"
 else
-    log "Detected OpenWrt Snapshot Release: $OPENWRT_REV ($ARCH)"
+    log "Detected OpenWrt Snapshot Release: $OPENWRT_REV | Target: $OPENWRT_TARGET | Platform: $PLATFORM_LABEL ($OPENWRT_ARCH) | WAN dev: $WAN_PHYS_DEV"
 fi
 
-# Automatically download & install any missing required packages over temporary wwan/WAN
-if ! install_packages 464xlat kmod-nat46 ip-tiny luci-proto-ipv6; then
-    warn "Automatic package installation failed (check internet/wwan connectivity)."
+# Install required packages first (isolated from optional packages so ip-tiny/ip-full or headless images never block 464xlat)
+REQ_MISSING=""
+if ! pkg_installed 464xlat && [ ! -x /usr/sbin/464xlatcfg ]; then
+    REQ_MISSING="$REQ_MISSING 464xlat"
 fi
-
-MISSING=""
-for pkg in 464xlat kmod-nat46; do
-    if ! pkg_installed "$pkg"; then
-        MISSING="$MISSING $pkg"
+if ! pkg_installed kmod-nat46 && [ ! -d /sys/module/nat46 ] && [ ! -e /proc/net/nat46/control ]; then
+    REQ_MISSING="$REQ_MISSING kmod-nat46"
+fi
+if [ -n "$REQ_MISSING" ]; then
+    # shellcheck disable=SC2086
+    if ! install_packages $REQ_MISSING; then
+        warn "Automatic installation of required packages failed:$REQ_MISSING"
     fi
-done
+fi
+
+# Re-verify required packages after installation attempt
+MISSING=""
+if ! pkg_installed 464xlat && [ ! -x /usr/sbin/464xlatcfg ]; then
+    MISSING="$MISSING 464xlat"
+fi
+if ! pkg_installed kmod-nat46 && [ ! -d /sys/module/nat46 ] && [ ! -e /proc/net/nat46/control ]; then
+    MISSING="$MISSING kmod-nat46"
+fi
 if [ -n "$MISSING" ]; then
-    err "Missing required packages:$MISSING. Connect temporary wwan internet or build with Firmware Selector."
+    if [ "$IS_OFFICIAL" -eq 0 ]; then
+        err "Missing required packages:$MISSING. On OpenWrt SNAPSHOT (including Qualcomm), pre-bundle 464xlat, kmod-nat46, ip-tiny, and luci-proto-ipv6 in your firmware image so kernel modules match your snapshot build."
+    else
+        err "Missing required packages:$MISSING. Connect temporary wwan internet or build with Firmware Selector."
+    fi
+fi
+
+# Install ip-tiny only if neither ip-tiny nor ip-full (advmss support) is already present
+if ! ip route help 2>&1 | grep -qi "advmss" && ! pkg_installed ip-tiny && ! pkg_installed ip-full; then
+    install_packages ip-tiny || warn "Could not install 'ip-tiny'; BusyBox ip may ignore advmss."
+fi
+
+# Install luci-proto-ipv6 only when LuCI is present on the router
+if [ -d /usr/share/luci ] || [ -d /usr/lib/lua/luci ] || pkg_installed luci-base; then
+    install_packages luci-proto-ipv6 || warn "Could not install optional 'luci-proto-ipv6'."
+fi
+
+# Install UPnP packages (miniupnpd-nftables + luci-app-upnp)
+# - MediaTek / Official: install and activate both packages
+# - Qualcomm / Snapshot: attempt install if not already available, but proceed cleanly if unavailable
+UPNP_READY=0
+if [ "$ENABLE_UPNP" = "1" ]; then
+    UPNP_DAEMON_OK=0
+    if pkg_installed miniupnpd-nftables || [ -x /usr/sbin/miniupnpd ]; then
+        UPNP_DAEMON_OK=1
+    else
+        if install_packages miniupnpd-nftables; then
+            UPNP_DAEMON_OK=1
+        elif [ "$IS_QUALCOMM" -eq 1 ]; then
+            warn "Qualcomm router: could not install 'miniupnpd-nftables' (not available in feed or offline) — proceeding without aborting."
+        else
+            warn "Could not install 'miniupnpd-nftables' (check internet/wwan connectivity) — proceeding without UPnP."
+        fi
+    fi
+
+    if ! pkg_installed luci-app-upnp; then
+        if ! install_packages luci-app-upnp; then
+            if [ "$IS_QUALCOMM" -eq 1 ]; then
+                warn "Qualcomm router: could not install 'luci-app-upnp' — proceeding without aborting."
+            else
+                warn "Could not install 'luci-app-upnp' — proceeding."
+            fi
+        fi
+    fi
+
+    if [ "$UPNP_DAEMON_OK" -eq 1 ] && [ -x /etc/init.d/miniupnpd ]; then
+        UPNP_READY=1
+    fi
 fi
 
 if ! ip route help 2>&1 | grep -qi "advmss"; then
@@ -702,9 +877,15 @@ if [ -z "$ENABLE_WAN_LED" ]; then
     fi
 fi
 
-# Automatically apply mt7986 (aarch64) odhcp6c fix on Official firmware
-if [ -z "$APPLY_ODHCP6C_FIX" ] || [ "$APPLY_ODHCP6C_FIX" = "auto" ]; then
-    if [ "$IS_OFFICIAL" -eq 1 ] && [ "$ARCH" = "aarch64" ]; then
+# Never transfer mt7986 odhcp6c / dhcpv6.sh / dhcpv6.script onto Qualcomm routers
+if [ "$IS_QUALCOMM" -eq 1 ]; then
+    if [ "$APPLY_ODHCP6C_FIX" = "1" ]; then
+        warn "Qualcomm router detected ($OPENWRT_TARGET${BOARD_NAME:+ / $BOARD_NAME}) — ignoring --odhcp6c-fix."
+    fi
+    log "Qualcomm platform detected — skipping mt7986 odhcp6c, dhcpv6.sh, and dhcpv6.script transfer (using native odhcp6c)."
+    APPLY_ODHCP6C_FIX="0"
+elif [ -z "$APPLY_ODHCP6C_FIX" ] || [ "$APPLY_ODHCP6C_FIX" = "auto" ]; then
+    if [ "$IS_OFFICIAL_25_12" -eq 1 ] && [ "$IS_MT7986" -eq 1 ]; then
         APPLY_ODHCP6C_FIX="1"
     else
         APPLY_ODHCP6C_FIX="0"
@@ -719,8 +900,10 @@ esac
 # --- 3. Atomically Apply mt7986 odhcp6c Bundle on Official Firmware ---
 # (Installed before --auto probing so probing uses the working odhcp6c binary)
 if [ "$APPLY_ODHCP6C_FIX" = "1" ]; then
-    if [ "$ARCH" != "aarch64" ]; then
-        warn "Skipping odhcp6c bundle: prebuilt binary is for aarch64 (mt7986), detected $ARCH."
+    if [ "$IS_QUALCOMM" -eq 1 ]; then
+        warn "Skipping odhcp6c bundle: Qualcomm router detected ($OPENWRT_TARGET)."
+    elif [ "$ARCH" != "aarch64" ]; then
+        warn "Skipping odhcp6c bundle: prebuilt binary is for MediaTek Filogic mt7986 (aarch64), detected $ARCH."
     else
         TMP_ODHCP="/tmp/mt7986-odhcp6c-$$"
         mkdir -p "$TMP_ODHCP"
@@ -728,7 +911,7 @@ if [ "$APPLY_ODHCP6C_FIX" = "1" ]; then
 
         LOCAL_FOUND=""
         if [ -n "$SCRIPT_DIR" ]; then
-            for candidate in "$SCRIPT_DIR/../files/odhcp6c" "$SCRIPT_DIR/../files"; do
+            for candidate in "$SCRIPT_DIR/../files" "$SCRIPT_DIR/../files/odhcp6c"; do
                 if [ -f "$candidate/odhcp6c" ] && [ -f "$candidate/dhcpv6.sh" ] && [ -f "$candidate/dhcpv6.script" ]; then
                     LOCAL_FOUND="$candidate"
                     break
@@ -744,13 +927,13 @@ if [ "$APPLY_ODHCP6C_FIX" = "1" ]; then
             FETCH_OK=1
         else
             log "Downloading mt7986 odhcp6c bundle from GitHub ($REPO_RAW_BASE)..."
-            if fetch_url "$TMP_ODHCP/dhcpv6.sh" "$REPO_RAW_BASE/files/odhcp6c/dhcpv6.sh" && \
-               fetch_url "$TMP_ODHCP/dhcpv6.script" "$REPO_RAW_BASE/files/odhcp6c/dhcpv6.script" && \
-               fetch_url "$TMP_ODHCP/odhcp6c" "$REPO_RAW_BASE/files/odhcp6c/odhcp6c"; then
+            if fetch_url "$TMP_ODHCP/dhcpv6.sh" "$REPO_RAW_BASE/files/dhcpv6.sh" && \
+               fetch_url "$TMP_ODHCP/dhcpv6.script" "$REPO_RAW_BASE/files/dhcpv6.script" && \
+               fetch_url "$TMP_ODHCP/odhcp6c" "$REPO_RAW_BASE/files/odhcp6c"; then
                 FETCH_OK=1
-            elif fetch_url "$TMP_ODHCP/dhcpv6.sh" "$REPO_RAW_BASE/files/dhcpv6.sh" && \
-                 fetch_url "$TMP_ODHCP/dhcpv6.script" "$REPO_RAW_BASE/files/dhcpv6.script" && \
-                 fetch_url "$TMP_ODHCP/odhcp6c" "$REPO_RAW_BASE/files/odhcp6c"; then
+            elif fetch_url "$TMP_ODHCP/dhcpv6.sh" "$REPO_RAW_BASE/files/odhcp6c/dhcpv6.sh" && \
+                 fetch_url "$TMP_ODHCP/dhcpv6.script" "$REPO_RAW_BASE/files/odhcp6c/dhcpv6.script" && \
+                 fetch_url "$TMP_ODHCP/odhcp6c" "$REPO_RAW_BASE/files/odhcp6c/odhcp6c"; then
                 FETCH_OK=1
             fi
         fi
@@ -831,7 +1014,7 @@ for oldsec in wan_dev wan_vlan wan_1015 wan_vlan1015 wan_960 wan_vlan960; do
 done
 
 STOCK_WAN_MAC=""
-WAN_SECS="$(uci show network 2>/dev/null | sed -n "s/^network\.\(@device\[[0-9]*\]\)\.name='wan'$/\1/p" | awk '{a[NR]=$0} END {for(i=NR;i>=1;i--) print a[i]}' || true)"
+WAN_SECS="$(uci show network 2>/dev/null | sed -n "s/^network\.\(@device\[[0-9]*\]\)\.name='${WAN_PHYS_DEV}'$/\1/p" | awk '{a[NR]=$0} END {for(i=NR;i>=1;i--) print a[i]}' || true)"
 for sec in $WAN_SECS; do
     if [ -z "$STOCK_WAN_MAC" ]; then
         STOCK_WAN_MAC="$(uci -q get "network.$sec.macaddr" || true)"
@@ -843,18 +1026,18 @@ EFFECTIVE_MAC="$WAN_MAC"
 if [ -z "$EFFECTIVE_MAC" ]; then
     EFFECTIVE_MAC="$STOCK_WAN_MAC"
 fi
-if [ -z "$EFFECTIVE_MAC" ] && [ -r /sys/class/net/wan/address ]; then
-    EFFECTIVE_MAC="$(cat /sys/class/net/wan/address)"
+if [ -z "$EFFECTIVE_MAC" ] && [ -r "/sys/class/net/$WAN_PHYS_DEV/address" ]; then
+    EFFECTIVE_MAC="$(cat "/sys/class/net/$WAN_PHYS_DEV/address")"
 fi
 
 if [ "$WAN_MODE" = "vlan" ]; then
-    WAN6_DEV="wan.${WAN_VLAN_ID}"
+    WAN6_DEV="${WAN_PHYS_DEV}.${WAN_VLAN_ID}"
 
-    # VLAN-tagged Jio ODU (e.g. VLAN 1015): keep physical 'wan' clean (no promisc)
+    # VLAN-tagged Jio ODU (e.g. VLAN 1015): keep physical WAN clean (no promisc)
     # and bind MAC + MTU 1500 directly on the 802.1Q VLAN device.
     uci set network.wan_vlan=device
     uci set network.wan_vlan.type='8021q'
-    uci set network.wan_vlan.ifname='wan'
+    uci set network.wan_vlan.ifname="$WAN_PHYS_DEV"
     uci set network.wan_vlan.vid="$WAN_VLAN_ID"
     uci set network.wan_vlan.name="$WAN6_DEV"
     uci set network.wan_vlan.mtu='1500'
@@ -902,11 +1085,11 @@ if [ "$WAN_MODE" = "vlan" ]; then
     # Delegate IA_PD /64 directly to LAN
     uci set network.lan.ip6assign='64'
 else
-    WAN6_DEV="wan"
+    WAN6_DEV="$WAN_PHYS_DEV"
 
-    # Untagged Jio ODU (SLAAC /64): promisc='1' prevents mt7530 Proxy NDP drops
+    # Untagged Jio ODU (SLAAC /64): promisc='1' prevents switch Proxy NDP drops
     uci set network.wan_dev=device
-    uci set network.wan_dev.name='wan'
+    uci set network.wan_dev.name="$WAN_PHYS_DEV"
     uci set network.wan_dev.promisc='1'
     uci -q delete network.wan_dev.mtu || true
     if [ -n "$WAN_MAC" ]; then
@@ -971,21 +1154,14 @@ log "Configuring /etc/config/firewall and fw4 MSS clamping..."
 uci set firewall.@defaults[0].flow_offloading='0'
 uci set firewall.@defaults[0].flow_offloading_hw='0'
 
-WAN_ZONE_IDX=""
-for idx in 0 1 2 3 4 5; do
-    if [ "$(uci -q get firewall.@zone[$idx].name || true)" = "wan" ]; then
-        WAN_ZONE_IDX="$idx"
-        break
-    fi
-done
-
-if [ -n "$WAN_ZONE_IDX" ]; then
-    uci set firewall.@zone["$WAN_ZONE_IDX"].mtu_fix='1'
-    CURRENT_NETS="$(uci -q get firewall.@zone["$WAN_ZONE_IDX"].network || true)"
+WAN_ZONE_SEC="$(uci show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.]*\)\.name='wan'$/\1/p" | head -n 1 || true)"
+if [ -n "$WAN_ZONE_SEC" ]; then
+    uci set "firewall.${WAN_ZONE_SEC}.mtu_fix=1"
+    CURRENT_NETS="$(uci -q get "firewall.${WAN_ZONE_SEC}.network" || true)"
     for net in wan6 clat; do
         case " $CURRENT_NETS " in
             *" $net "*) ;;
-            *) uci add_list firewall.@zone["$WAN_ZONE_IDX"].network="$net" ;;
+            *) uci add_list "firewall.${WAN_ZONE_SEC}.network=$net" ;;
         esac
     done
 fi
@@ -1084,6 +1260,8 @@ if [ "$EFFECTIVE_IPV6_MODE" = "relay" ]; then
     uci set dhcp.lan.ra='relay'
     uci set dhcp.lan.dhcpv6='relay'
     uci set dhcp.lan.ndp='relay'
+    uci -q delete dhcp.lan.ra_slaac || true
+    uci -q delete dhcp.lan.ra_flags || true
 else
     log "Configuring odhcpd IPv6 server mode (native IA_PD /64 delegation) + Google/Cloudflare IPv4 & IPv6 DNS..."
     uci -q delete dhcp.wan6 || true
@@ -1142,7 +1320,7 @@ find_led() {
     return 1
 }
 
-LED_OK="$(find_led 'green:wan' 'blue:wan' 'green:internet' 'blue:status' 'green:status' || true)"
+LED_OK="$(find_led 'green:wan' 'blue:wan' 'green:internet' 'blue:internet' 'blue:status' 'green:status' 'white:status' || true)"
 LED_ERR="$(find_led 'red:wan' 'amber:wan' 'red:internet' 'red:status' 'amber:status' || true)"
 
 set_led_solid() {
@@ -1225,6 +1403,32 @@ EOF
     /etc/init.d/jio-wan-led start
 fi
 
+# --- 8b. Configure & Activate UPnP (miniupnpd-nftables + luci-app-upnp) ---
+UPNP_ACTIVE=0
+if [ "$ENABLE_UPNP" = "1" ] && [ "$UPNP_READY" -eq 1 ]; then
+    log "Configuring & activating UPnP (miniupnpd-nftables) for 464XLAT (clat) + IPv6 (wan6)..."
+    if [ ! -f /etc/config/upnpd ]; then
+        printf "config upnpd 'config'\n" > /etc/config/upnpd
+    fi
+    uci set upnpd.config=upnpd
+    uci set upnpd.config.enabled='1'
+    uci set upnpd.config.enable_upnp='1'
+    uci set upnpd.config.enable_natpmp='1'
+    uci set upnpd.config.secure_mode='1'
+    uci set upnpd.config.internal_iface='lan'
+    uci set upnpd.config.external_iface='clat'
+    uci set upnpd.config.external_iface6='wan6'
+    uci set upnpd.config.ipv6_disable='0'
+    uci set upnpd.config.ext_allow_private_ipv4='1'
+    uci set upnpd.config.upnp_lease_file='/var/run/miniupnpd.leases'
+    uci commit upnpd
+    /etc/init.d/miniupnpd enable 2>/dev/null || true
+    /etc/init.d/miniupnpd restart 2>/dev/null || true
+    UPNP_ACTIVE=1
+elif [ "$ENABLE_UPNP" = "1" ]; then
+    warn "UPnP packages not available on this router — skipped UPnP activation and continued setup."
+fi
+
 # --- 9. Sysupgrade Persistence & Flash Sync ---
 log "Updating /etc/sysupgrade.conf..."
 for f in \
@@ -1238,7 +1442,7 @@ for f in \
     fi
 done
 
-if [ -d "$BACKUP_DIR" ]; then
+if [ "$IS_QUALCOMM" -eq 0 ] && [ -d "$BACKUP_DIR" ]; then
     for f in /usr/sbin/odhcp6c /lib/netifd/proto/dhcpv6.sh /lib/netifd/dhcpv6.script; do
         if [ -e "$f" ]; then
             grep -qxF "$f" /etc/sysupgrade.conf 2>/dev/null || echo "$f" >> /etc/sysupgrade.conf
@@ -1250,25 +1454,27 @@ sync
 
 # --- 10. Reload Non-SSH-Disrupting Services ---
 log "Restarting odhcpd, dnsmasq, and firewall (SSH stays connected)..."
-/etc/init.d/odhcpd restart
-/etc/init.d/dnsmasq restart
-/etc/init.d/firewall restart
+[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd restart || true
+[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq restart || true
+[ -x /etc/init.d/firewall ] && /etc/init.d/firewall restart || true
 
 # --- 11. Pre-Restart Verification Checklist (100% written to flash!) ---
 log "=== All Files & Configs Committed to Flash ==="
-log "  wan6: device=$(uci -q get network.wan6.device) | reqaddress=$(uci -q get network.wan6.reqaddress) | clientid=$(uci -q get network.wan6.clientid || echo auto) | iface_464xlat=$(uci -q get network.wan6.iface_464xlat)"
-log "  dhcp IPv6: mode=$EFFECTIVE_IPV6_MODE | wan6_master=$(uci -q get dhcp.wan6.master || echo 0) | lan_ra=$(uci -q get dhcp.lan.ra) | lan_ndp=$(uci -q get dhcp.lan.ndp || echo disabled)"
+log "  platform: $PLATFORM_LABEL ($OPENWRT_TARGET / $OPENWRT_REV) | odhcp6c_patch=$( [ "$APPLY_ODHCP6C_FIX" = "1" ] && echo APPLIED || echo SKIPPED )"
+log "  wan6: device=$(uci -q get network.wan6.device || echo unset) | reqaddress=$(uci -q get network.wan6.reqaddress || echo unset) | clientid=$(uci -q get network.wan6.clientid || echo auto) | iface_464xlat=$(uci -q get network.wan6.iface_464xlat || echo unset)"
+log "  dhcp IPv6: mode=$EFFECTIVE_IPV6_MODE | wan6_master=$(uci -q get dhcp.wan6.master || echo 0) | lan_ra=$(uci -q get dhcp.lan.ra || echo unset) | lan_ndp=$(uci -q get dhcp.lan.ndp || echo disabled)"
 log "  DNS (WAN+LAN): IPv4=$DNS_V4_LIST | IPv6=$DNS_V6_LIST"
-log "  clat: proto=$(uci -q get network.clat.proto) | ip6prefix=$(uci -q get network.clat.ip6prefix) | mtu=$(uci -q get network.clat.mtu) | iapd_hook=OK"
-log "  firewall: flow_offloading=$(uci -q get firewall.@defaults[0].flow_offloading) | allow_clat=OK | mss_clamp=$(nft list chain inet fw4 clat_mss_clamp >/dev/null 2>&1 && echo OK || echo PENDING)"
-log "  dhcpv6.sh perms: $(ls -l /lib/netifd/proto/dhcpv6.sh | awk '{print $1}')"
+log "  clat: proto=$(uci -q get network.clat.proto || echo unset) | ip6prefix=$(uci -q get network.clat.ip6prefix || echo unset) | mtu=$(uci -q get network.clat.mtu || echo unset) | iapd_hook=OK"
+log "  firewall: flow_offloading=$(uci -q get firewall.@defaults[0].flow_offloading || echo unset) | allow_clat=OK | mss_clamp=$(nft list chain inet fw4 clat_mss_clamp >/dev/null 2>&1 && echo OK || echo PENDING)"
+log "  upnp: status=$( [ "$UPNP_ACTIVE" -eq 1 ] && echo ACTIVE || echo SKIPPED ) | ext_v4=$(uci -q get upnpd.config.external_iface || echo unset) | ext_v6=$(uci -q get upnpd.config.external_iface6 || echo unset) | luci_upnp=$(pkg_installed luci-app-upnp && echo INSTALLED || echo NOT_INSTALLED)"
+log "  dhcpv6.sh perms: $(ls -l /lib/netifd/proto/dhcpv6.sh 2>/dev/null | awk '{print $1}' || echo missing)"
 log "  setup log: $LOG_FILE"
 
 if uci -q get network.wwan >/dev/null 2>&1; then
     log "Note: Temporary 'wwan' interface detected. Disable/remove 'wwan' in LuCI when ready, plug in Jio 5G ODU, and reboot."
 fi
 
-if [ -d "$BACKUP_DIR" ]; then
+if [ "$IS_QUALCOMM" -eq 0 ] && [ -d "$BACKUP_DIR" ]; then
     log "Rollback stock Official odhcp6c anytime: wget -4 -qO- $REPO_RAW_BASE/scripts/apply-mt7986-odhcp6c.sh | sh -s -- --rollback"
 fi
 
@@ -1295,7 +1501,7 @@ log "After reconnecting, check: cat $RESTART_LOG"
             echo "[$(date)] WARN: netifd protocol 'dhcpv6' not found!"
         fi
 
-        WAN_CARRIER="$(cat /sys/class/net/wan/carrier 2>/dev/null || echo 0)"
+        WAN_CARRIER="$(cat "/sys/class/net/$WAN_PHYS_DEV/carrier" 2>/dev/null || echo 0)"
         if [ "$WAN_CARRIER" = "1" ]; then
             ELAPSED=0
             while [ "$ELAPSED" -lt 60 ]; do
@@ -1322,8 +1528,13 @@ log "After reconnecting, check: cat $RESTART_LOG"
             done
 
             if ip link show dev 464-clat >/dev/null 2>&1; then
+                sleep 2
                 ip link set dev 464-clat mtu "$CLAT_DEV_MTU" 2>/dev/null || true
                 ip route replace default dev 464-clat metric 2048 mtu "$CLAT_ROUTE_MTU" advmss "$CLAT_TCP_MSS" 2>/dev/null || true
+            fi
+
+            if [ "$UPNP_ACTIVE" -eq 1 ] && [ -x /etc/init.d/miniupnpd ]; then
+                /etc/init.d/miniupnpd restart 2>/dev/null || true
             fi
 
             echo "[$(date)] === Post-Restart Status ==="
