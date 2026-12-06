@@ -40,10 +40,10 @@ This repository solves every one of those issues in a **single direct SSH comman
 | Platform / Target | Tested & Compatible Routers | Recommended OpenWrt Build | `odhcp6c` & UPnP Behavior |
 | :--- | :--- | :--- | :--- |
 | **MediaTek Filogic**<br>`mediatek/filogic` (`mt7986`) | Jio `6J01` (`JIDU6101`, `JIDU6401`, `JIDU6601`, `JIDU6801`), `JD-AX6-01`, Filogic AX6000 | **Official 25.12.x** *(recommended)* or **SNAPSHOT** | Auto-applies the verified `mt7986` `odhcp6c` bundle (`0755`, with rollback backup) on Official 25.12.x. Automatically installs & activates **`miniupnpd-nftables`** + **`luci-app-upnp`**. |
-| **Qualcomm IPQ**<br>`qualcommbe/ipq95xx`, `qualcommax/*`, `ipq*` | Jio `6J11` (`JIDU6411`, `JIDU6811`, `JIDU6911`), IPQ95xx / IPQ807x / IPQ60xx / IPQ50xx | **OpenWrt SNAPSHOT** *(with required packages pre-included)* | Auto-detects Qualcomm (`qualcomm*`, `qcom`, `qca*`, `ipq*`, `ath79`, `ar71xx`) and **strictly skips** transferring `odhcp6c`, `dhcpv6.sh`, and `dhcpv6.script`. Tries to install `miniupnpd-nftables` + `luci-app-upnp` if missing, and **proceeds cleanly** if unavailable in snapshot feeds. |
+| **Qualcomm IPQ**<br>`qualcommbe/ipq95xx`, `qualcommax/*`, `ipq*` | Jio `6J11` (`JIDU6111`, `JIDU6411`, `JIDU6811`, `JIDU6911`), IPQ95xx / IPQ807x / IPQ60xx / IPQ50xx | **OpenWrt SNAPSHOT** *([`sysupgrade.bin`](https://github.com/SahilB69/jidu6j11-openwrt/releases/tag/snapshot-20261206) by [SahilB69](https://github.com/SahilB69) — required packages pre-installed)* | Auto-detects Qualcomm (`qualcomm*`, `qcom`, `qca*`, `ipq*`, `ath79`, `ar71xx`) and **strictly skips** transferring `odhcp6c`, `dhcpv6.sh`, and `dhcpv6.script`. Tries to install `miniupnpd-nftables` + `luci-app-upnp` if missing, and **proceeds cleanly** if unavailable in snapshot feeds. |
 
 > [!IMPORTANT]
-> **Qualcomm Snapshot Users:** Kernel modules on OpenWrt SNAPSHOT (`kmod-nat46`) must match your exact kernel build hash. Pre-include the required package list from [Step 1](#step-1-prepare--flash-openwrt) when building your Qualcomm snapshot image.
+> **Qualcomm Snapshot Users:** Kernel modules on OpenWrt SNAPSHOT (`kmod-nat46`) must match your exact kernel build hash. Download the pre-built `sysupgrade.bin` from [Step 1B](#step-1b-qualcomm-ipq-routers-6j11--qualcommbeipq95xx) — it already has the required packages pre-installed.
 
 ---
 
@@ -78,31 +78,45 @@ This repository solves every one of those issues in a **single direct SSH comman
 
 ## Step-by-Step Installation Guide
 
-### Step 1: Prepare & Flash OpenWrt
+### Step 1: Prepare & Flash OpenWrt (Choose Your Router Hardware)
 
-Choose the path matching your router hardware:
+Follow **only** the section that matches your router chipset so you flash the right firmware image:
 
-* **MediaTek Filogic (`mt7986`):** Flash **OpenWrt Official 25.12.x** (standard image works out of the box because the script installs missing packages automatically in Step 4).
-* **Qualcomm IPQ (`6J11` / `qualcommbe/ipq95xx` / `qualcommax/*`):** Build or flash your **OpenWrt SNAPSHOT** image with these packages pre-included in **[OpenWrt Firmware Selector](https://firmware-selector.openwrt.org/)**, Image Builder, or source build:
+#### Step 1A: MediaTek Filogic Routers (`6J01` / `mt7986`)
 
-```text
-luci 464xlat kmod-nat46 ip-tiny luci-proto-ipv6 miniupnpd-nftables luci-app-upnp ca-bundle
-```
+1. Open the **[OpenWrt Firmware Selector](https://firmware-selector.openwrt.org/)**, search for your MediaTek router model (e.g., Jio `6J01` / `jiorouter_ax6000-jidu6j01`), and select **OpenWrt Official 25.12.x**.
+2. *(Optional)* Click **Customize installed packages and/or first boot script**:
+   * **Pre-bundle packages** *(optional — standard Official builds also work because Step 4 installs missing packages automatically)*:
+     ```text
+     luci 464xlat kmod-nat46 ip-tiny luci-proto-ipv6 miniupnpd-nftables luci-app-upnp ca-bundle
+     ```
+   * **First-Boot Wi-Fi Startup Script (MediaTek Routers Only):** Paste **[`scripts/uci-defaults-wifi.sh`](scripts/uci-defaults-wifi.sh)** into **Script to run on first boot (uci-defaults)** if you want 2.4 GHz & 5 GHz Wi-Fi (`OpenWrt-Jio5G` / `12345678`) enabled immediately after flashing.
+3. Click **Request Build** (or download the standard Official image) and flash it to your router.
+
+> [!NOTE]
+> The first-boot startup script (`scripts/uci-defaults-wifi.sh`) is for **MediaTek routers via OpenWrt Firmware Selector only**.
+
+#### Step 1B: Qualcomm IPQ Routers (`6J11` / `qualcommbe/ipq95xx`)
+
+1. Download **`sysupgrade.bin`** directly from **[SahilB69/jidu6j11-openwrt (`snapshot-20261206`)](https://github.com/SahilB69/jidu6j11-openwrt/releases/tag/snapshot-20261206)**.
+2. Flash the downloaded `sysupgrade.bin` onto your Qualcomm router.
+3. **All Required Packages Are Pre-Installed:** This repository's `sysupgrade.bin` already includes the required packages (`464xlat`, `kmod-nat46`, `ip-tiny`, `luci-proto-ipv6`, etc.) pre-installed — you do **not** need OpenWrt Firmware Selector or the MediaTek startup script.
+
+> [!TIP]
+> Firmware credit for the Qualcomm `JIDU6J11` `sysupgrade.bin` build goes to **[SahilB69](https://github.com/SahilB69)** ([`SahilB69/jidu6j11-openwrt`](https://github.com/SahilB69/jidu6j11-openwrt)).
 
 <details>
-<summary><strong>Package Breakdown & Optional First-Boot Wi-Fi Script (<code>uci-defaults</code>)</strong></summary>
+<summary><strong>Package Breakdown (Reference)</strong></summary>
 
 | Package | Purpose |
 | :--- | :--- |
 | `464xlat` | CLAT userspace daemon translating IPv4 traffic over Jio's IPv6-only 5G link (`64:ff9b::/96`). |
-| `kmod-nat46` | Kernel stateless IPv4 ↔ IPv6 translator (`464-clat`). **Must be pre-included in SNAPSHOT images.** |
+| `kmod-nat46` | Kernel stateless IPv4 ↔ IPv6 translator (`464-clat`). **Pre-installed in the Qualcomm `sysupgrade.bin` above.** |
 | `ip-tiny` | Full `iproute2` binary required for `mtu 1260 advmss 1220` route options. |
 | `luci-proto-ipv6` | LuCI web interface support for DHCPv6 and IPv6 WAN configuration. |
 | `miniupnpd-nftables` | Native `fw4` (`nftables`) UPnP IGDv2 + NAT-PMP/PCP daemon. |
 | `luci-app-upnp` | LuCI **Services → UPnP IGD & PCP** management page. |
 | `tcpdump-mini` | Installed automatically on-demand when `--auto` VLAN detection runs. |
-
-Want 2.4 GHz & 5 GHz *(plus 6 GHz WPA3-SAE if present)* Wi-Fi (`OpenWrt-Jio5G` / `12345678`) enabled on first boot? Paste **[`scripts/uci-defaults-wifi.sh`](scripts/uci-defaults-wifi.sh)** into **Script to run on first boot (uci-defaults)** in Firmware Selector.
 
 </details>
 
@@ -252,7 +266,7 @@ wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN
 
 | Symptom | Cause & Fix |
 | :--- | :--- |
-| **Qualcomm Snapshot missing `kmod-nat46`** | Snapshot kernel modules must match the exact kernel build hash. Rebuild your Qualcomm image with `464xlat kmod-nat46 ip-tiny luci-proto-ipv6 miniupnpd-nftables luci-app-upnp` pre-bundled. |
+| **Qualcomm Snapshot missing `kmod-nat46`** | Snapshot kernel modules must match the exact kernel build hash. Flash the pre-built `sysupgrade.bin` from [SahilB69/jidu6j11-openwrt (`snapshot-20261206`)](https://github.com/SahilB69/jidu6j11-openwrt/releases/tag/snapshot-20261206), which has the required packages pre-installed. |
 | **Qualcomm Snapshot couldn't install UPnP packages** | Expected if snapshot feeds drifted or the router is offline. The script logs a warning and finishes WAN/464XLAT setup normally; pre-bundle `miniupnpd-nftables luci-app-upnp` in your next snapshot image to activate UPnP. |
 | **VLAN `1015` shows `"up": true` + DNS `2405:200:800::3`, no `2409:` IP** | Pass your paired Jio router's exact WAN MAC via `--mac` (generates `clientid='00030001<mac>'` and `reqaddress='force'`), and power-cycle the Jio ODU for 60 seconds after unplugging the stock router. |
 | **IPv6 works on VLAN `1015`, but `ping -4 1.1.1.1` has 100% loss** | Check `cat /proc/net/nat46/control` and verify `local.v6` ends in `::464/128` inside your `IA_PD` prefix. Trigger a sync manually with `INTERFACE=wan6 ACTION=ifup /etc/hotplug.d/iface/98-clat-iapd`. |
@@ -281,7 +295,7 @@ Jio-Airfiber-5G-WAN-For-OpenWrt/
     ├── jio-airfiber-5g-wan.sh          # Universal zero-touch installer (MediaTek + Qualcomm, Auto-VLAN, IA_PD, UPnP)
     ├── apply-mt7986-odhcp6c.sh         # Standalone MediaTek 25.12.x odhcp6c fix & rollback (blocks Qualcomm)
     ├── jio-wan-led.sh                  # Standalone WAN/464XLAT LED status monitor
-    └── uci-defaults-wifi.sh            # First-boot 2.4/5/6 GHz Wi-Fi enable script (Firmware Selector)
+    └── uci-defaults-wifi.sh            # First-boot Wi-Fi startup script (MediaTek Firmware Selector only)
 ```
 
 ---
@@ -289,7 +303,7 @@ Jio-Airfiber-5G-WAN-For-OpenWrt/
 ## Credits & License
 
 * **Author & Maintainer:** **The DIY Daddy** ([GitHub](https://github.com/the-diy-daddy) · [YouTube `@the_diy_daddy`](https://www.youtube.com/@the_diy_daddy))
-* **Contributors & Acknowledgments:** Full credits to **[marufagul](https://github.com/marufagul)** and **Google Gemini** in **[CREDITS.md](CREDITS.md)**.
+* **Contributors & Acknowledgments:** Full credits to **[SahilB69](https://github.com/SahilB69)** (Qualcomm `jidu6j11-openwrt` `sysupgrade.bin` firmware), **[marufagul](https://github.com/marufagul)**, and **Google Gemini** in **[CREDITS.md](CREDITS.md)**.
 
 > [!WARNING]
 > **Copyright © 2026 The DIY Daddy.** Strictly for **personal, non-commercial use**. Creating, publishing, or monetizing video content based on this repository is prohibited without prior written permission — see **[LICENSE](LICENSE)** for full terms.
