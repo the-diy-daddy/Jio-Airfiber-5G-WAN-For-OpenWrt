@@ -39,8 +39,8 @@ This repository solves every one of those issues in a **single direct SSH comman
 
 | Platform / Target | Tested & Compatible Routers | Recommended OpenWrt Build | `odhcp6c` & UPnP Behavior |
 | :--- | :--- | :--- | :--- |
-| **MediaTek Filogic**<br>`mediatek/filogic` (`mt7986`) | Jio `6J01` (`JIDU6101`, `JIDU6401`, `JIDU6601`, `JIDU6801`), `JD-AX6-01`, Filogic AX6000 | **Official 25.12.x** *(recommended)* or **SNAPSHOT** | Auto-applies the verified `mt7986` `odhcp6c` bundle (`0755`, with rollback backup) on Official 25.12.x. Automatically installs & activates **`miniupnpd-nftables`** + **`luci-app-upnp`**. |
-| **Qualcomm IPQ**<br>`qualcommbe/ipq95xx`, `qualcommax/*`, `ipq*` | Jio `6J11` (`JIDU6111`, `JIDU6411`, `JIDU6811`, `JIDU6911`), IPQ95xx / IPQ807x / IPQ60xx / IPQ50xx | **OpenWrt SNAPSHOT** *([`sysupgrade.bin`](https://github.com/SahilB69/jidu6j11-openwrt/releases/tag/snapshot-20261206) by [SahilB69](https://github.com/SahilB69) — required packages pre-installed)* | Auto-detects Qualcomm (`qualcomm*`, `qcom`, `qca*`, `ipq*`, `ath79`, `ar71xx`) and **strictly skips** transferring `odhcp6c`, `dhcpv6.sh`, and `dhcpv6.script`. Tries to install `miniupnpd-nftables` + `luci-app-upnp` if missing, and **proceeds cleanly** if unavailable in snapshot feeds. |
+| **MediaTek Filogic**<br>`mediatek/filogic` (`mt7986`) | Jio `6J01` (`JIDU6101`, `JIDU6201`, `JIDU6401`, `JIDU6601`, `JIDU6801`), `JD-AX6-01`, Filogic AX6000 | **Official 25.12.x** *(recommended)* or **SNAPSHOT** | Auto-applies the verified `mt7986` `odhcp6c` bundle (`0755`, with rollback backup) on Official 25.12.x. Automatically installs & activates **`miniupnpd-nftables`** + **`luci-app-upnp`**. |
+| **Qualcomm IPQ**<br>`qualcommbe/ipq95xx`, `qualcommax/*`, `ipq*` | Jio `6J11` (`JIDU6111`, `JIDU6411`, `JIDU6611`, `JIDU6711`, `JIDU6811`, `JIDU6911`), IPQ95xx / IPQ807x / IPQ60xx / IPQ50xx | **OpenWrt SNAPSHOT** *([`sysupgrade.bin`](https://github.com/SahilB69/jidu6j11-openwrt/releases) by [SahilB69](https://github.com/SahilB69) — required packages pre-installed)* | Auto-detects Qualcomm (`qualcomm*`, `qcom`, `qca*`, `ipq*`, `ath79`, `ar71xx`) and **strictly skips** transferring `odhcp6c`, `dhcpv6.sh`, and `dhcpv6.script`. Tries to install `miniupnpd-nftables` + `luci-app-upnp` if missing, and **proceeds cleanly** if unavailable in snapshot feeds. |
 
 > [!IMPORTANT]
 > **Qualcomm Snapshot Users:** Kernel modules on OpenWrt SNAPSHOT (`kmod-nat46`) must match your exact kernel build hash. Download the pre-built `sysupgrade.bin` from [Step 1B](#step-1b-qualcomm-ipq-routers-6j11--qualcommbeipq95xx) — it already has the required packages pre-installed.
@@ -98,7 +98,7 @@ Follow **only** the section that matches your router chipset so you flash the ri
 
 #### Step 1B: Qualcomm IPQ Routers (`6J11` / `qualcommbe/ipq95xx`)
 
-1. Download **`sysupgrade.bin`** directly from **[SahilB69/jidu6j11-openwrt (`snapshot-20261206`)](https://github.com/SahilB69/jidu6j11-openwrt/releases/tag/snapshot-20261206)**.
+1. Download **`sysupgrade.bin`** directly from **[SahilB69/jidu6j11-openwrt (`snapshot-20261206`)](https://github.com/SahilB69/jidu6j11-openwrt/releases)**.
 2. Flash the downloaded `sysupgrade.bin` onto your Qualcomm router.
 3. **All Required Packages Are Pre-Installed:** This repository's `sysupgrade.bin` already includes the required packages (`464xlat`, `kmod-nat46`, `ip-tiny`, `luci-proto-ipv6`, etc.) pre-installed — you do **not** need OpenWrt Firmware Selector or the MediaTek startup script.
 
