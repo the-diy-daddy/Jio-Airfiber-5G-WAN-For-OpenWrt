@@ -145,28 +145,29 @@ ssh root@192.168.1.1
 Pick **one** command below and replace the MAC with your paired Jio WAN MAC *(or omit `--mac` to keep your router's factory MAC)*:
 
 #### Option A — Recommended: 100% Automatic Detection (`--auto`)
-Automatically detects **MediaTek vs Qualcomm**, installs missing packages (`464xlat`, `kmod-nat46`, `ip-tiny`, `luci-proto-ipv6`, `miniupnpd-nftables`, `luci-app-upnp`, `tcpdump-mini`), sniffs & selects **untagged vs VLAN `1015` / custom VLAN**, activates UPnP, configures DNS/MTU/firewall, and runs a live self-check:
+Automatically detects **MediaTek vs Qualcomm**, installs missing packages (`464xlat`, `kmod-nat46`, `ip-tiny`, `luci-proto-ipv6`, `miniupnpd-nftables`, `luci-app-upnp`, `tcpdump-mini`), sniffs & selects **untagged vs VLAN `1015` / custom VLAN**, activates UPnP, configures DNS/MTU/firewall, and runs a live self-check: 
+**Replace the MAC with your paired Jio Router MAC**
 
 ```sh
-wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/jio-airfiber-5g-wan.sh | sh -s -- --mac "AC:10:07:27:C0:D2" -y
+wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/jio-airfiber-5g-wan.sh | sh -s -- --mac "XX:XX:XX:XX:XX:XX" -y
 ```
 
 #### Option B — Explicit VLAN `1015` (Stateful DHCPv6 `IA_NA` + `IA_PD` + Auto `98-clat-iapd`)
 
 ```sh
-wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/jio-airfiber-5g-wan.sh | sh -s -- --vlan 1015 --mac "AC:10:07:27:C0:D2" -y
+wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/jio-airfiber-5g-wan.sh | sh -s -- --vlan 1015 --mac "XX:XX:XX:XX:XX:XX" -y
 ```
 
 #### Option C — Explicit Untagged `wan` (SLAAC `/64` + IPv6 Relay)
 
 ```sh
-wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/jio-airfiber-5g-wan.sh | sh -s -- --untagged --mac "00:1A:79:B6:56:6C" -y
+wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/jio-airfiber-5g-wan.sh | sh -s -- --untagged --mac "XX:XX:XX:XX:XX:XX" -y
 ```
 
 #### Option D — Explicit VLAN `960` or Any Custom VLAN ID
 
 ```sh
-wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/jio-airfiber-5g-wan.sh | sh -s -- --vlan 960 --mac "AC:10:07:27:C0:D2" -y
+wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/jio-airfiber-5g-wan.sh | sh -s -- --vlan 960 --mac "XX:XX:XX:XX:XX:XX" -y
 ```
 
 > [!TIP]
