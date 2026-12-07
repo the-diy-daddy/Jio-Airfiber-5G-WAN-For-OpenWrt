@@ -147,7 +147,7 @@ Pick **one** command below and replace the MAC with your paired Jio WAN MAC *(or
 #### Option A — Recommended: 100% Automatic Detection (`--auto`)
 Automatically detects **MediaTek vs Qualcomm**, installs missing packages (`464xlat`, `kmod-nat46`, `ip-tiny`, `luci-proto-ipv6`, `miniupnpd-nftables`, `luci-app-upnp`, `tcpdump-mini`), sniffs & selects **untagged vs VLAN `1015` / custom VLAN**, activates UPnP, configures DNS/MTU/firewall, and runs a live self-check:
 
-**(Replace the MAC with your paired Jio Router MAC)**
+**(Replace the MAC with your paired Jio Router MAC: Example: "XX:XX:XX:XX:XX:XX" --> "A1:B1:C7:D7:E0:F2")**
 
 ```sh
 wget -4 -qO- https://raw.githubusercontent.com/the-diy-daddy/Jio-Airfiber-5G-WAN-For-OpenWrt/main/scripts/jio-airfiber-5g-wan.sh | sh -s -- --mac "XX:XX:XX:XX:XX:XX" -y
